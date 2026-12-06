@@ -13,6 +13,7 @@ APP_PASSWORD = st.secrets["APP_PASSWORD"]
 PRINTER_EMAIL = st.secrets["PRINTER_EMAIL"]
 ACCESS_PIN = st.secrets["ACCESS_PIN"]
 
+@st.cache_data(show_spinner=False)
 def wrap_b5_to_a4(uploaded_bytes):
     reader = PdfReader(io.BytesIO(uploaded_bytes))
     writer = PdfWriter()
@@ -26,7 +27,6 @@ def wrap_b5_to_a4(uploaded_bytes):
         offset_x = (A4_W - b5_w) / 2
         offset_y = A4_H - b5_h
 
-        # Kompatibel dengan pypdf 7.0.0+
         op = Transformation().translate(tx=offset_x, ty=offset_y)
         new_page.merge_transformed_page(page, op)
 
@@ -53,13 +53,29 @@ if pin_input == ACCESS_PIN:
     uploaded_file = st.file_uploader("Upload PDF ukuran B5 (hasil LaTeX)", type=["pdf"])
 
     if uploaded_file is not None:
-        if st.button("Proses & Langsung Print 🚀", use_container_width=True):
-            with st.spinner("Mengatur kanvas A4 & mengirim ke printer..."):
-                try:
-                    processed_pdf = wrap_b5_to_a4(uploaded_file.read())
-                    send_to_printer(processed_pdf, f"A4_wrap_{uploaded_file.name}")
-                    st.success("Terkirim! Printer Brother akan otomatis mencetak di kertas B5.")
-                except Exception as e:
-                    st.error(f"Gagal mengirim: {e}")
+        # Otomatis proses konversi begitu file di-upload (di-cache agar cepat)
+        with st.spinner("Menyiapkan kanvas A4..."):
+            processed_pdf = wrap_b5_to_a4(uploaded_file.getvalue())
+            output_filename = f"A4_wrap_{uploaded_file.name}"
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            st.download_button(
+                label="📥 Download File A4",
+                data=processed_pdf,
+                file_name=output_filename,
+                mime="application/pdf",
+                use_container_width=True,
+            )
+
+        with col2:
+            if st.button("🚀 Langsung Print", use_container_width=True):
+                with st.spinner("Mengirim ke printer Brother..."):
+                    try:
+                        send_to_printer(processed_pdf, output_filename)
+                        st.success("Terkirim! Printer Brother akan otomatis mencetak di kertas B5.")
+                    except Exception as e:
+                        st.error(f"Gagal mengirim: {e}")
 elif pin_input:
     st.warning("PIN salah.")
