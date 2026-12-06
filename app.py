@@ -13,19 +13,19 @@ APP_PASSWORD = st.secrets["APP_PASSWORD"]
 PRINTER_EMAIL = st.secrets["PRINTER_EMAIL"]
 ACCESS_PIN = st.secrets["ACCESS_PIN"]
 
-def wrap_b5_to_a4_flat(uploaded_bytes):
+def wrap_b5_to_a4_flat(uploaded_bytes, is_grayscale=True):
     src_doc = pymupdf.open(stream=uploaded_bytes, filetype="pdf")
     out_doc = pymupdf.open()
 
-    # Ukuran standar A4 dalam points (1 pt = 1/72 inch)
-    A4_W, A4_H = 595.28, 841.89
+    A4_W, A4_H = 595.28, 841.89  # A4 dalam points
+    cs = pymupdf.csGRAY if is_grayscale else pymupdf.csRGB
 
     for page in src_doc:
         b5_rect = page.rect
-        # 250 DPI: tajam untuk teks LaTeX & aman dari limit 1GB RAM Streamlit
-        pix = page.get_pixmap(dpi=350, alpha=False)
-        img_bytes = pix.tobytes("jpeg", jpg_quality=92)
-        pix = None  # Langsung bebaskan RAM tiap halaman
+        # 200 DPI + kualitas 75 cukup tajam untuk cetak dokumen dan menjaga ukuran < 15MB
+        pix = page.get_pixmap(dpi=200, colorspace=cs, alpha=False)
+        img_bytes = pix.tobytes("jpeg", jpg_quality=75)
+        pix = None
 
         new_page = out_doc.new_page(width=A4_W, height=A4_H)
         offset_x = (A4_W - b5_rect.width) / 2
@@ -62,17 +62,22 @@ pin_input = st.text_input("Masukkan PIN Akses", type="password")
 
 if pin_input == ACCESS_PIN:
     uploaded_file = st.file_uploader("Upload PDF ukuran B5 (hasil LaTeX)", type=["pdf"])
+    grayscale_mode = st.checkbox("Mode Hitam-Putih / Grayscale (File jauh lebih ringan)", value=True)
 
     if uploaded_file is not None:
-        # Simpan hasil konversi di session_state per file agar tidak memakan cache global
-        file_key = f"{uploaded_file.name}_{uploaded_file.size}"
+        file_key = f"{uploaded_file.name}_{uploaded_file.size}_{grayscale_mode}"
         if st.session_state.get("last_file_key") != file_key:
-            with st.spinner("Memproses PDF B5 ke kanvas A4..."):
-                st.session_state["processed_pdf"] = wrap_b5_to_a4_flat(uploaded_file.getvalue())
+            with st.spinner("Memproses & mengompres PDF B5 ke kanvas A4..."):
+                st.session_state["processed_pdf"] = wrap_b5_to_a4_flat(
+                    uploaded_file.getvalue(), is_grayscale=grayscale_mode
+                )
                 st.session_state["last_file_key"] = file_key
 
         processed_pdf = st.session_state["processed_pdf"]
+        size_mb = len(processed_pdf) / (1024 * 1024)
         output_filename = f"A4_ready_{uploaded_file.name}"
+
+        st.info(f"Ukuran file siap kirim: **{size_mb:.2f} MB** (Batas maksimal Brother: 20 MB)")
 
         col1, col2 = st.columns(2)
 
@@ -86,7 +91,7 @@ if pin_input == ACCESS_PIN:
             )
 
         with col2:
-            if st.button("🚀 Langsung Print", use_container_width=True):
+            if st.button("🚀 Langsung Print", use_container_width=True, disabled=(size_mb > 19.5)):
                 with st.spinner("Mengirim ke printer Brother..."):
                     try:
                         send_to_printer(processed_pdf, output_filename)
