@@ -26,8 +26,9 @@ def wrap_b5_to_a4(uploaded_bytes):
         offset_x = (A4_W - b5_w) / 2
         offset_y = A4_H - b5_h
 
-        page.add_transformation(Transformation().translate(tx=offset_x, ty=offset_y))
-        new_page.merge_page(page)
+        # Kompatibel dengan pypdf 7.0.0+
+        op = Transformation().translate(tx=offset_x, ty=offset_y)
+        new_page.merge_transformed_page(page, op)
 
     output_buffer = io.BytesIO()
     writer.write(output_buffer)
