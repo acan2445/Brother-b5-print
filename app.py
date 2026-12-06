@@ -1,37 +1,46 @@
 import io
 import smtplib
 from email.message import EmailMessage
-from pypdf import PdfReader, PdfWriter, Transformation
+import fitz  # PyMuPDF
 import streamlit as st
 
 st.set_page_config(page_title="Brother B5 Email Print", page_icon="🖨️")
 st.title("🖨️ Print PDF B5 ke Brother DCP-T420W")
 
-# Ambil kredensial dari secrets
 SENDER_EMAIL = st.secrets["SENDER_EMAIL"]
 APP_PASSWORD = st.secrets["APP_PASSWORD"]
 PRINTER_EMAIL = st.secrets["PRINTER_EMAIL"]
 ACCESS_PIN = st.secrets["ACCESS_PIN"]
 
 @st.cache_data(show_spinner=False)
-def wrap_b5_to_a4(uploaded_bytes):
-    reader = PdfReader(io.BytesIO(uploaded_bytes))
-    writer = PdfWriter()
-    A4_W, A4_H = 595.28, 841.89  # A4 dalam points
+def wrap_b5_to_a4_flat(uploaded_bytes):
+    src_doc = fitz.open(stream=uploaded_bytes, filetype="pdf")
+    out_doc = fitz.open()
 
-    for page in reader.pages:
-        b5_w = float(page.mediabox.width)
-        b5_h = float(page.mediabox.height)
+    # Ukuran standar A4 dalam points (1 pt = 1/72 inch)
+    A4_W, A4_H = 595.28, 841.89
 
-        new_page = writer.add_blank_page(width=A4_W, height=A4_H)
-        offset_x = (A4_W - b5_w) / 2
-        offset_y = A4_H - b5_h
+    for page in src_doc:
+        b5_rect = page.rect
+        # Render halaman B5 ke gambar tajam 300 DPI agar ringan di server Brother
+        pix = page.get_pixmap(dpi=450, alpha=False)
 
-        op = Transformation().translate(tx=offset_x, ty=offset_y)
-        new_page.merge_transformed_page(page, op)
+        # Buat halaman A4 kosong
+        new_page = out_doc.new_page(width=A4_W, height=A4_H)
+
+        # Hitung posisi tengah-atas (sesuai penjepit kertas tengah Brother)
+        offset_x = (A4_W - b5_rect.width) / 2
+        target_rect = fitz.Rect(
+            offset_x,
+            0,
+            offset_x + b5_rect.width,
+            b5_rect.height
+        )
+
+        new_page.insert_image(target_rect, pixmap=pix)
 
     output_buffer = io.BytesIO()
-    writer.write(output_buffer)
+    out_doc.save(output_buffer, garbage=4, deflate=True)
     return output_buffer.getvalue()
 
 def send_to_printer(pdf_bytes, filename):
@@ -39,24 +48,22 @@ def send_to_printer(pdf_bytes, filename):
     msg["Subject"] = "Print B5"
     msg["From"] = SENDER_EMAIL
     msg["To"] = PRINTER_EMAIL
-    msg.set_content("Auto-print B5 via A4 canvas wrapper.")
+    msg.set_content("Auto-print B5 via flattened A4 canvas.")
     msg.add_attachment(pdf_bytes, maintype="application", subtype="pdf", filename=filename)
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
         smtp.login(SENDER_EMAIL, APP_PASSWORD)
         smtp.send_message(msg)
 
-# Proteksi PIN sederhana
 pin_input = st.text_input("Masukkan PIN Akses", type="password")
 
 if pin_input == ACCESS_PIN:
     uploaded_file = st.file_uploader("Upload PDF ukuran B5 (hasil LaTeX)", type=["pdf"])
 
     if uploaded_file is not None:
-        # Otomatis proses konversi begitu file di-upload (di-cache agar cepat)
-        with st.spinner("Menyiapkan kanvas A4..."):
-            processed_pdf = wrap_b5_to_a4(uploaded_file.getvalue())
-            output_filename = f"A4_wrap_{uploaded_file.name}"
+        with st.spinner("Meratakan PDF B5 ke kanvas A4 (300 DPI)..."):
+            processed_pdf = wrap_b5_to_a4_flat(uploaded_file.getvalue())
+            output_filename = f"A4_ready_{uploaded_file.name}"
 
         col1, col2 = st.columns(2)
 
@@ -74,7 +81,7 @@ if pin_input == ACCESS_PIN:
                 with st.spinner("Mengirim ke printer Brother..."):
                     try:
                         send_to_printer(processed_pdf, output_filename)
-                        st.success("Terkirim! Printer Brother akan otomatis mencetak di kertas B5.")
+                        st.success("Terkirim! Printer akan segera mencetak di kertas B5.")
                     except Exception as e:
                         st.error(f"Gagal mengirim: {e}")
 elif pin_input:
