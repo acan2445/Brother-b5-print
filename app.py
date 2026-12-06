@@ -1,7 +1,8 @@
+import gc
 import io
 import smtplib
 from email.message import EmailMessage
-import fitz  # PyMuPDF
+import pymupdf
 import streamlit as st
 
 st.set_page_config(page_title="Brother B5 Email Print", page_icon="🖨️")
@@ -12,35 +13,37 @@ APP_PASSWORD = st.secrets["APP_PASSWORD"]
 PRINTER_EMAIL = st.secrets["PRINTER_EMAIL"]
 ACCESS_PIN = st.secrets["ACCESS_PIN"]
 
-@st.cache_data(show_spinner=False)
 def wrap_b5_to_a4_flat(uploaded_bytes):
-    src_doc = fitz.open(stream=uploaded_bytes, filetype="pdf")
-    out_doc = fitz.open()
+    src_doc = pymupdf.open(stream=uploaded_bytes, filetype="pdf")
+    out_doc = pymupdf.open()
 
     # Ukuran standar A4 dalam points (1 pt = 1/72 inch)
     A4_W, A4_H = 595.28, 841.89
 
     for page in src_doc:
         b5_rect = page.rect
-        # Render halaman B5 ke gambar tajam 300 DPI agar ringan di server Brother
-        pix = page.get_pixmap(dpi=450, alpha=False)
+        # 250 DPI: tajam untuk teks LaTeX & aman dari limit 1GB RAM Streamlit
+        pix = page.get_pixmap(dpi=350, alpha=False)
+        img_bytes = pix.tobytes("jpeg", jpg_quality=92)
+        pix = None  # Langsung bebaskan RAM tiap halaman
 
-        # Buat halaman A4 kosong
         new_page = out_doc.new_page(width=A4_W, height=A4_H)
-
-        # Hitung posisi tengah-atas (sesuai penjepit kertas tengah Brother)
         offset_x = (A4_W - b5_rect.width) / 2
-        target_rect = fitz.Rect(
+        target_rect = pymupdf.Rect(
             offset_x,
             0,
             offset_x + b5_rect.width,
             b5_rect.height
         )
 
-        new_page.insert_image(target_rect, pixmap=pix)
+        new_page.insert_image(target_rect, stream=img_bytes)
+        img_bytes = None
 
     output_buffer = io.BytesIO()
-    out_doc.save(output_buffer, garbage=4, deflate=True)
+    out_doc.save(output_buffer, garbage=3, deflate=True)
+    src_doc.close()
+    out_doc.close()
+    gc.collect()
     return output_buffer.getvalue()
 
 def send_to_printer(pdf_bytes, filename):
@@ -61,9 +64,15 @@ if pin_input == ACCESS_PIN:
     uploaded_file = st.file_uploader("Upload PDF ukuran B5 (hasil LaTeX)", type=["pdf"])
 
     if uploaded_file is not None:
-        with st.spinner("Meratakan PDF B5 ke kanvas A4 (300 DPI)..."):
-            processed_pdf = wrap_b5_to_a4_flat(uploaded_file.getvalue())
-            output_filename = f"A4_ready_{uploaded_file.name}"
+        # Simpan hasil konversi di session_state per file agar tidak memakan cache global
+        file_key = f"{uploaded_file.name}_{uploaded_file.size}"
+        if st.session_state.get("last_file_key") != file_key:
+            with st.spinner("Memproses PDF B5 ke kanvas A4..."):
+                st.session_state["processed_pdf"] = wrap_b5_to_a4_flat(uploaded_file.getvalue())
+                st.session_state["last_file_key"] = file_key
+
+        processed_pdf = st.session_state["processed_pdf"]
+        output_filename = f"A4_ready_{uploaded_file.name}"
 
         col1, col2 = st.columns(2)
 
